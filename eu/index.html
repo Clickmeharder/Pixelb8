@@ -1208,6 +1208,8 @@
 <option value="all">All</option>
 <option value="removed">Removed / Reached</option>
 </select>
+<button class="btn" onclick="EntropiaWaypoints.exportWaypoints()" type="button" title="Export only the waypoints matching the selected category and status">Export listed</button>
+<button class="btn" onclick="EntropiaWaypoints.importWaypoints()" type="button">Import</button>
 <button class="btn" onclick="EntropiaWaypoints.clearRemoved()" type="button">Clear Removed</button>
 </div></div>
 <div class="waypoint-view-page" id="mapsWaypointList"><div class="waypoint-summary-grid hunt-metric-grid">
@@ -1907,7 +1909,7 @@
 <script src="js/analyze.js"></script>
 <script src="js/polling.js?v=tracker-refinements-1"></script>
 <script src="js/nexus-api.js"></script>
-<script src="js/loadout-transfer.js?v=tracker-refinements-1"></script>
+<script src="js/loadout-transfer.js?v=waypoint-transfer-1"></script>
 <script src="js/loadouts.js?v=tracker-refinements-1"></script>
 <script src="js/faps.js"></script>
 <script src="js/session-tracker.js"></script>
@@ -1925,7 +1927,7 @@
 <script src="js/maps-api.js">
 </script><script src="js/maps-areas.js"></script>
 <script src="js/maps.js"></script>
-<script src="js/waypoints.js?v=tracker-refinements-1"></script>
+<script src="js/waypoints.js?v=waypoint-transfer-1"></script>
 
 
 <script src="../sharedassets/js/pixelb8-audio.js"></script>

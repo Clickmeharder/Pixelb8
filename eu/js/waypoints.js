@@ -220,17 +220,48 @@ window.EntropiaWaypoints=(function(){
     }
   }
 
-  function render(){
-    renderCurrentLocation();
-    const all=load();
+  function filteredRows(all=load()){
     const cat=document.getElementById('waypointCategoryFilter')?.value||'all';
     const state=document.getElementById('waypointStateFilter')?.value||'active';
-    const rows=all.filter(w=>{
+    return all.filter(w=>{
       if(cat!=='all'&&w.category!==cat)return false;
       if(state==='active'&&w.status!=='active')return false;
       if(state==='removed'&&w.status==='active')return false;
       return true;
     });
+  }
+
+  const SCHEMA='pixelb8-entropia-waypoints';
+  function transferRow(row){
+    if(!row||typeof row!=='object'||Array.isArray(row)||!['active','removed','reached'].includes(row.status)||['x','y','z'].some(k=>typeof row[k]!=='number'||!Number.isFinite(row[k])||Math.abs(row[k])>1e9))throw Error('Invalid waypoint coordinates or status.');
+    const text=(key,max)=>{if(row[key]!=null&&(typeof row[key]!=='string'||row[key].length>max))throw Error('Invalid waypoint '+key+'.');return clean(row[key]);};
+    const timestamp=key=>{const n=row[key];if(n==null)return null;if(typeof n!=='number'||!Number.isFinite(n)||n<0||n>8640000000000000)throw Error('Invalid waypoint date.');return n;};
+    const label=text('label',200)||'Waypoint';
+    return {label,planet:text('planet',100),x:row.x,y:row.y,z:row.z,status:row.status,category:categoryFor(label),areaRaw:text('areaRaw',200),positionType:text('positionType',30),worldHint:text('worldHint',100),addedAt:timestamp('addedAt'),lastSeenAt:timestamp('lastSeenAt'),removedAt:timestamp('removedAt'),removalReason:row.status==='reached'?'Reached':row.status==='removed'?'Removed':''};
+  }
+  function exportPayload(){return {schema:SCHEMA,version:1,exportedAt:new Date().toISOString(),waypoints:filteredRows().map(transferRow)};}
+  function importPayload(payload){
+    if(!payload||payload.schema!==SCHEMA||payload.version!==1||!Array.isArray(payload.waypoints)||payload.waypoints.length>MAX_ROWS)throw Error('Choose a valid PixelB8 waypoint export (up to 1500 entries).');
+    const incoming=payload.waypoints.map(transferRow),list=load();
+    const key=w=>JSON.stringify([clean(w.planet).toLowerCase(),w.x,w.y,w.z,clean(w.label).toLowerCase(),w.status]);
+    const seen=new Set(list.map(key));let imported=0,skipped=0;
+    for(const row of incoming){const fingerprint=key(row);if(seen.has(fingerprint)){skipped++;continue;}seen.add(fingerprint);list.push({...row,id:'wp_'+Date.now()+'_'+Math.random().toString(36).slice(2,10),coordinateKey:coordinateKey(row),raw:'imported'});imported++;}
+    if(list.length>MAX_ROWS)throw Error('Import would exceed the 1500 waypoint limit. Export or remove older entries first. Nothing was imported.');
+    if(imported)save(list);render();window.PixelB8Maps?.refreshWaypoints?.();return {imported,skipped};
+  }
+  function exportWaypoints(){
+    try{const payload=exportPayload();if(!payload.waypoints.length)throw Error('No matching waypoints to export.');
+      const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}));
+      const a=document.createElement('a');a.href=url;a.download='pixelb8-waypoints-'+new Date().toISOString().slice(0,10)+'.json';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    }catch(error){window.showAppToast?.(error.message,'warning');}
+  }
+  function importWaypointsFile(){const input=document.createElement('input');input.type='file';input.accept='.json,application/json';input.onchange=async()=>{const file=input.files?.[0];if(!file)return;try{if(file.size>2*1024*1024)throw Error('Waypoint file exceeds 2 MiB.');const result=importPayload(JSON.parse(await file.text()));window.showAppToast?.('Imported '+result.imported+' waypoints; skipped '+result.skipped+' duplicates.','success');}catch(error){window.showAppToast?.(error.message||'Could not import waypoints.','warning');}};input.click();}
+  function importWaypoints(){if(window.EntropiaLoadoutTransfer?.desktop)return window.EntropiaLoadoutTransfer.openImport(importWaypointsFile,importPayload,'waypoints');return importWaypointsFile();}
+
+  function render(){
+    renderCurrentLocation();
+    const all=load();
+    const rows=filteredRows(all);
     const active=all.filter(x=>x.status==='active');
     const set=(id,v)=>{const el=document.getElementById(id);if(el)el.textContent=String(v);};
     set('waypointActiveCount',active.length);
@@ -264,6 +295,6 @@ window.EntropiaWaypoints=(function(){
   return {
     parseLine,parseReadableLocationLine,setLastKnownPosition,getLastKnownPosition:loadLastKnownPosition,
     setCurrentPlanet,useDetectedPlanet,getCurrentPlanet:currentPlanet,copyWaypoint,addManualWaypoint,findWaypointById,
-    render,remove,clearRemoved,getWaypoints:load
+    render,remove,clearRemoved,getWaypoints:load,exportPayload,importPayload,exportWaypoints,importWaypoints
   };
 })();
