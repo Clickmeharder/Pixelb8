@@ -453,11 +453,30 @@ async function resumeSavedChatLog(){
    ========================================================= */
 const COMPANION_BRIDGE_PORTS=Array.from({length:12},(_,i)=>8787+i);
 const COMPANION_BRIDGE_POLL_MS=1000;
+// All live sources share one committed byte cursor. Source changes invalidate reads
+// already in flight; equal text is never used for deduplication (pickups can repeat).
+let liveSourceGeneration=0;
+let companionConnectPromise=null;
+function commitLiveCursor(offset){
+  cachedFileSize=offset;
+  lastReadOffset=offset;
+  latestKnownFileSize=offset;
+}
+function acceptLiveBytes(bytes,offset){
+  const cursor=Number(cachedFileSize)||0;
+  if(offset>cursor)throw new Error('Live chat.log byte gap; retry from committed cursor.');
+  const skip=Math.max(0,cursor-offset);
+  if(skip>=bytes.length)return false;
+  const pending=bytes.subarray(skip);
+  const end=pending.lastIndexOf(10)+1;
+  if(!end)return false; // Re-read unfinished UTF-8/line suffix on the next poll.
+  processNewLiveLines(new TextDecoder().decode(pending.subarray(0,end)));
+  commitLiveCursor(cursor+end);
+  return true;
+}
 let companionBridgeBase='';
-let companionBridgeOffset=null;
 let companionBridgeBusy=false;
 let companionBridgeFailures=0;
-let companionBridgeSeq=Number(localStorage.getItem('pixelb8_companion_eu_seq')||0)||0;
 let companionBridgeLastSeen=0;
 let companionReconnectTimer=null;
 let companionReconnectBusy=false;
@@ -482,11 +501,11 @@ async function findPixelB8CompanionBridge(){
   return null;
 }
 function stopCompanionBridgePolling({keepReconnect=false}={}){
+  liveSourceGeneration++;
   if(liveInterval){clearInterval(liveInterval);liveInterval=null;}
   companionBridgeBusy=false;
   companionBridgeFailures=0;
   companionBridgeBase='';
-  companionBridgeOffset=null;
   if(!keepReconnect&&companionReconnectTimer){clearInterval(companionReconnectTimer);companionReconnectTimer=null;}
 }
 function scheduleCompanionReconnect(){
@@ -533,93 +552,59 @@ function setLiveSourceDetails(kind,detail=''){
 }
 async function pollCompanionBridgeOnce(){
   if(!companionBridgeBase||companionBridgeBusy)return;
+  const generation=liveSourceGeneration,base=companionBridgeBase;
   companionBridgeBusy=true;
   try{
-    const r=await companionBridgeFetch(`${companionBridgeBase}/changes?since=${encodeURIComponent(companionBridgeSeq)}`,3500);
+    // Tail by durable byte offset, rather than replaying a separate sequence backlog.
+    const r=await companionBridgeFetch(`${base}/tail?offset=${encodeURIComponent(cachedFileSize||0)}`,3500);
     const data=await r.json().catch(()=>({}));
+    if(generation!==liveSourceGeneration)return;
     if(!r.ok||data?.ok===false)throw new Error(data?.error||`Companion bridge returned ${r.status}`);
     companionBridgeFailures=0;companionBridgeLastSeen=Date.now();
-
-    if(data.gap===true){
-      // Companion's in-memory backlog rolled past this browser's last sequence.
-      // Fall back to the durable byte cursor in chat.log so no lines are lost.
-      const q=cachedFileSize>0?`?offset=${encodeURIComponent(cachedFileSize)}`:'';
-      const tr=await companionBridgeFetch(`${companionBridgeBase}/tail${q}`,3500);
-      const tail=await tr.json().catch(()=>({}));
-      if(!tr.ok||tail?.ok===false)throw new Error(tail?.error||`Companion tail returned ${tr.status}`);
-      if(typeof tail.text==='string'&&tail.text.length)processNewLiveLines(tail.text);
-      cachedFileSize=Number(tail.nextOffset)||cachedFileSize;
-      cachedFileLastModified=Number(tail.lastModified)||cachedFileLastModified;
-    }else if(typeof data.text==='string'&&data.text.length){
-      processNewLiveLines(data.text);
-      cachedFileSize=Number(data.fileSize)||cachedFileSize;
-      cachedFileLastModified=Number(data.lastModified)||cachedFileLastModified;
-    }
-
-    companionBridgeSeq=Number(data.nextSeq)||companionBridgeSeq;
-    localStorage.setItem('pixelb8_companion_eu_seq',String(companionBridgeSeq));
-    if(data.text)saveParsedDataToIDB(globalParsedData,allMobHourlyStats,{name:data.fileName||'chat.log',size:cachedFileSize,lastModified:cachedFileLastModified});
-    const activityAge=data.lastActivityAt?Math.max(0,Math.round((Date.now()-Number(data.lastActivityAt))/1000)):null;
-    setLiveSourceDetails('companion',`${data.fileName||'chat.log'} · ${activityAge==null?'watching for game activity':activityAge<3?'game activity now':`last game activity ${activityAge}s ago`}`);
+    if(data.reset===true)commitLiveCursor(0);
+    const bytes=typeof data.data==='string'
+      ? Uint8Array.from(atob(data.data),c=>c.charCodeAt(0))
+      : new TextEncoder().encode(data.text||'');
+    const changed=acceptLiveBytes(bytes,Number(data.offset)||0);
+    cachedFileLastModified=Number(data.lastModified)||cachedFileLastModified;
+    if(changed)saveParsedDataToIDB(globalParsedData,allMobHourlyStats,{name:data.fileName||'chat.log',size:cachedFileSize,lastModified:cachedFileLastModified});
+    setLiveSourceDetails('companion',`${data.fileName||'chat.log'} · watcher active in Companion`);
   }catch(err){
+    if(generation!==liveSourceGeneration)return;
     companionBridgeFailures++;
     if(companionBridgeFailures>=6){
       console.warn('PixelB8 Companion bridge temporarily unavailable:',err);
-      if(liveInterval){clearInterval(liveInterval);liveInterval=null;}
-      companionBridgeBase='';
-      companionBridgeBusy=false;
-      setLiveSourceDetails(fileHandle?'browser':'cached',fileHandle?'Companion reconnecting · browser chat.log fallback available':'Companion reconnecting · cached analytics retained');
-      if(fileHandle){
-        try{startLiveHandlePolling();}catch{}
-      }
+      stopCompanionBridgePolling({keepReconnect:true});
+      setLiveSourceDetails(fileHandle?'browser':'cached',fileHandle?'Companion reconnecting · browser chat.log fallback active':'Companion reconnecting · cached analytics retained');
+      if(fileHandle)startLiveHandlePolling();
       scheduleCompanionReconnect();
     }
-  }finally{companionBridgeBusy=false;}
+  }finally{if(generation===liveSourceGeneration)companionBridgeBusy=false;}
 }
-async function startPixelB8CompanionBridge(){
+function startPixelB8CompanionBridge(){
+  if(companionConnectPromise)return companionConnectPromise;
+  companionConnectPromise=connectPixelB8CompanionBridge().finally(()=>{companionConnectPromise=null;});
+  return companionConnectPromise;
+}
+async function connectPixelB8CompanionBridge(){
   if(!fileHandle)setConnectionStatus('Connecting…',false);
+  const generation=liveSourceGeneration;
   const found=await findPixelB8CompanionBridge();
-  if(!found||found.status?.enabled!==true||found.status?.available!==true)return false;
+  if(generation!==liveSourceGeneration||!found||found.status?.enabled!==true||found.status?.available!==true)return false;
   stopLiveHandlePolling();
   companionBridgeBase=found.base;
-  companionBridgeFailures=0;
+  companionBridgeBusy=false;companionBridgeFailures=0;
   if(companionReconnectTimer){clearInterval(companionReconnectTimer);companionReconnectTimer=null;}
-
-  // Sequence is persistent across page sleeps/reloads. If this is a first-time
-  // browser, start at Companion's current sequence instead of replaying old live chunks.
-  const stateSeq=Number(found.status?.ingest?.seq)||0;
-  const bufferStart=Number(found.status?.ingest?.bufferStartSeq)||stateSeq;
-  if(!companionBridgeSeq || companionBridgeSeq>stateSeq || companionBridgeSeq<Math.max(0,bufferStart-1)) companionBridgeSeq=stateSeq;
-  localStorage.setItem('pixelb8_companion_eu_seq',String(companionBridgeSeq));
-  const currentSize=Number(found.status.size)||0;
-  const previousSize=Math.min(Number(cachedFileSize)||0,currentSize);
-  // Durable catch-up across Companion restarts: if the browser remembers a
-  // byte cursor and chat.log grew while Companion/page was unavailable, ingest
-  // those bytes once before switching to the sequence backlog.
-  if(previousSize>0 && previousSize<currentSize){
-    try{
-      const tr=await companionBridgeFetch(`${companionBridgeBase}/tail?offset=${encodeURIComponent(previousSize)}`,4000);
-      const tail=await tr.json().catch(()=>({}));
-      if(tr.ok&&tail?.ok!==false){
-        if(typeof tail.text==='string'&&tail.text.length)processNewLiveLines(tail.text);
-        cachedFileSize=Number(tail.nextOffset)||currentSize;
-        cachedFileLastModified=Number(tail.lastModified)||cachedFileLastModified;
-      }else cachedFileSize=currentSize;
-    }catch{cachedFileSize=currentSize;}
-  }else cachedFileSize=previousSize||currentSize;
+  const size=Number(found.status.size)||0;
+  // A new session without analytics begins at EOF; reconnects retain their cursor.
+  const cursor=Number(cachedFileSize)||0;
+  commitLiveCursor(cursor>size?0:cursor||size);
   cachedFileLastModified=Number(found.status.lastModified)||cachedFileLastModified;
   setLiveSourceDetails('companion',`${found.status.fileName||'chat.log'} · watcher active in Companion`);
-  updateChatLogActionButton();
-  if(liveInterval)clearInterval(liveInterval);
   liveInterval=setInterval(pollCompanionBridgeOnce,COMPANION_BRIDGE_POLL_MS);
-  try{
-    await pollCompanionBridgeOnce();
-  }catch(err){
-    console.warn('Initial Companion poll failed; reconnect loop will continue:',err);
-    scheduleCompanionReconnect();
-  }
+  await pollCompanionBridgeOnce();
   updateChatLogActionButton();
-  return true;
+  return !!companionBridgeBase;
 }
 
 
@@ -673,23 +658,22 @@ async function ensureLiveHandlePermission(handle,{request=false}={}){
 async function pollLiveFileHandleOnce(){
   if(!fileHandle||liveHandlePollBusy)return;
   liveHandlePollBusy=true;
+  const generation=liveSourceGeneration;
 
   try{
     // IMPORTANT: getFile() is called each poll. This creates a fresh File
     // snapshot from the persistent handle and sees newly appended bytes.
     const file=await fileHandle.getFile();
+    if(generation!==liveSourceGeneration)return;
+    if(file.size<cachedFileSize)commitLiveCursor(0);
 
-    if(file.size>lastReadOffset){
-      const blob=file.slice(lastReadOffset,file.size);
-      const text=await blob.text();
-
-      if(text){
-        processNewLiveLines(text);
-      }
-
-      lastReadOffset=file.size;
-      cachedFileSize=file.size;
-      latestKnownFileSize=file.size;
+    if(file.size>cachedFileSize){
+      const offset=Number(cachedFileSize)||0;
+      const bytes=new Uint8Array(await file.slice(offset,file.size).arrayBuffer());
+      if(generation!==liveSourceGeneration)return;
+      const changed=acceptLiveBytes(bytes,offset);
+      cachedFileLastModified=file.lastModified||cachedFileLastModified;
+      if(changed)saveParsedDataToIDB(globalParsedData,allMobHourlyStats,{name:file.name,size:cachedFileSize,lastModified:cachedFileLastModified});
 
       const status=document.getElementById('fileStatus');
       if(status){
@@ -706,20 +690,13 @@ async function pollLiveFileHandleOnce(){
         closeObsSourceDiagnostic?.();
       }
       if(typeof syncStreamerHud==='function')syncStreamerHud();
-    }else if(file.size<lastReadOffset){
-      // Log rotated/truncated.
-      lastReadOffset=file.size;
-      cachedFileSize=file.size;
-      latestKnownFileSize=file.size;
-      liveHandleErrorCount=0;
-      liveHandleDiagnosticShown=false;
-      window.showAppToast?.('chat.log rotation/truncation detected. Live polling resynchronized.','warning',3200);
     }else{
       liveHandleErrorCount=0;
       recoverChatLogReadFault();
       if(liveHandleDiagnosticShown){liveHandleDiagnosticShown=false;closeObsSourceDiagnostic?.();}
     }
   }catch(err){
+    if(generation!==liveSourceGeneration)return;
     liveHandleErrorCount++;
     beginChatLogReadFault(err,{source:'Live FileSystem handle'});
     if(liveHandleErrorCount>=LIVE_HANDLE_MAX_ERRORS){
@@ -727,11 +704,14 @@ async function pollLiveFileHandleOnce(){
       stopBrokenLivePolling(err);
     }
   }finally{
-    liveHandlePollBusy=false;
+    if(generation===liveSourceGeneration)liveHandlePollBusy=false;
   }
 }
 
 function startLiveHandlePolling(){
+  liveSourceGeneration++;
+  companionBridgeBase='';companionBridgeBusy=false;
+  commitLiveCursor(Number(cachedFileSize)||0);
   if(liveInterval){
     clearInterval(liveInterval);
     liveInterval=null;
@@ -744,6 +724,7 @@ function startLiveHandlePolling(){
 }
 
 function stopLiveHandlePolling(){
+  liveSourceGeneration++;
   if(liveInterval){
     clearInterval(liveInterval);
     liveInterval=null;
@@ -762,14 +743,8 @@ async function initializeLiveFileHandle(handle,{requestPermission=false,startAtE
   const file=await handle.getFile();
   fileHandle=handle;
 
-  if(startAtEnd){
-    lastReadOffset=file.size;
-  }else if(lastReadOffset>file.size){
-    lastReadOffset=0;
-  }
-
-  cachedFileSize=file.size;
-  latestKnownFileSize=file.size;
+  if(startAtEnd)commitLiveCursor(file.size);
+  else commitLiveCursor(cachedFileSize>file.size?0:Number(cachedFileSize)||0);
 
   try{
     await saveFileHandleToIDB(handle);
@@ -874,7 +849,10 @@ async function reconnectLiveChatLogHandle(){
 }
 
 async function processFileHandleIncremental(handle){
+  stopCompanionBridgePolling();
+  const generation=liveSourceGeneration;
   const file=await handle.getFile();
+  if(generation!==liveSourceGeneration)return;
   setConnectionStatus('Syncing cache',false);
 
   // If the file shrank, was replaced, or no usable cache exists, rebuild it.
@@ -882,6 +860,7 @@ async function processFileHandleIncremental(handle){
     cachedFileSize=0;
     cachedFileLastModified=0;
     const recent=await readLogForConfiguredLookback(file);
+    if(generation!==liveSourceGeneration)return;
     parseChatLog(recent.text);
     cachedFileSize=file.size;
     cachedFileLastModified=file.lastModified||0;
@@ -890,15 +869,11 @@ async function processFileHandleIncremental(handle){
     setOptionalText('fileStatus',`Cache rebuilt: ${globalParsedData.length.toLocaleString()} creature globals · ${(file.size/(1024*1024)).toFixed(2)} MB`);
   }else if(file.size>cachedFileSize){
     const oldSize=cachedFileSize;
-    const appendedBlob=file.slice(cachedFileSize,file.size);
-    const appendedText=await appendedBlob.text();
-
-    // Reuse the live-line parser so only newly appended content is processed.
-    processNewLiveLines(appendedText);
-
-    cachedFileSize=file.size;
+    const appendedBytes=new Uint8Array(await file.slice(oldSize,file.size).arrayBuffer());
+    if(generation!==liveSourceGeneration)return;
+    acceptLiveBytes(appendedBytes,oldSize);
     cachedFileLastModified=file.lastModified||0;
-    saveParsedDataToIDB(globalParsedData,allMobHourlyStats,file);
+    saveParsedDataToIDB(globalParsedData,allMobHourlyStats,{name:file.name,size:cachedFileSize,lastModified:cachedFileLastModified});
 
     setOptionalText('fileStatus',`Cache caught up: read only ${(file.size-oldSize).toLocaleString()} new bytes · total ${(file.size/(1024*1024)).toFixed(2)} MB`);
   }else{
@@ -912,45 +887,8 @@ async function processFileHandleIncremental(handle){
 }
 
 function startLivePolling(handle,initialSize){
-  setLiveSourceDetails('browser',`${handle?.name||'chat.log'} · direct browser file access`);
-  const allMobTbody=document.getElementById('allMobLiveTableBody');
-  if(allMobTbody)allMobTbody.innerHTML='<tr><td colspan="6" class="empty success">Globals monitoring active. Waiting for creature globals…</td></tr>';
-
-  let lastSize=initialSize;
-  legacyLiveReadErrorCount=0;
-  if(liveInterval)clearInterval(liveInterval);
-
-  liveInterval=setInterval(async()=>{
-    try{
-      const currentFile=await handle.getFile();
-      if(currentFile.size<lastSize){
-        // Log was rotated/truncated.
-        lastSize=0;
-      }
-      if(currentFile.size>lastSize){
-        const blob=currentFile.slice(lastSize,currentFile.size);
-        const text=await blob.text();
-        lastSize=currentFile.size;
-        processNewLiveLines(text);
-
-        cachedFileSize=currentFile.size;
-        cachedFileLastModified=currentFile.lastModified||cachedFileLastModified;
-        saveParsedDataToIDB(globalParsedData,allMobHourlyStats,currentFile);
-      }
-      if(legacyLiveReadErrorCount>0||chatLogReadFaultActive){
-        legacyLiveReadErrorCount=0;
-        setConnectionStatus('Live chat.log',true);
-        recoverChatLogReadFault();
-        closeObsSourceDiagnostic?.();
-      }
-    }catch(err){
-      legacyLiveReadErrorCount++;
-      beginChatLogReadFault(err,{source:'Live chat.log'});
-      if(legacyLiveReadErrorCount>=LEGACY_LIVE_MAX_ERRORS){
-        stopBrokenLivePolling(err);
-      }
-    }
-  },1000);
+  fileHandle=handle;
+  startLiveHandlePolling();
 }
 
 function processNewLiveLines(text){
@@ -1165,7 +1103,7 @@ document.addEventListener('DOMContentLoaded',()=>{
           fileHandle=saved;
           const permitted=await ensureLiveHandlePermission(saved,{request:false});
           if(permitted){
-            const file=await initializeLiveFileHandle(saved,{requestPermission:false,startAtEnd:true});
+            const file=await initializeLiveFileHandle(saved,{requestPermission:false,startAtEnd:!(cachedFileSize>0)});
             setLiveSourceDetails('browser',`${file.name} · restored browser file handle`);
           }else{
             const el=document.getElementById('streamObsBridgeStatus');
@@ -1179,7 +1117,9 @@ document.addEventListener('DOMContentLoaded',()=>{
 
     // Companion is optional. Discover it in the background and let it take over
     // only if its bridge is actually reachable and configured.
-    startPixelB8CompanionBridge().catch(err=>{
+    startPixelB8CompanionBridge().then(connected=>{
+      if(!connected)scheduleCompanionReconnect();
+    }).catch(err=>{
       console.warn('PixelB8 Companion bridge unavailable; browser polling remains active:',err);
       scheduleCompanionReconnect();
     });
