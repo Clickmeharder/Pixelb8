@@ -561,6 +561,7 @@ async function pollCompanionBridgeOnce(){
     if(generation!==liveSourceGeneration)return;
     if(!r.ok||data?.ok===false)throw new Error(data?.error||`Companion bridge returned ${r.status}`);
     companionBridgeFailures=0;companionBridgeLastSeen=Date.now();
+    void window.EntropiaLoadoutTransfer?.check?.(base);
     if(data.reset===true)commitLiveCursor(0);
     const bytes=typeof data.data==='string'
       ? Uint8Array.from(atob(data.data),c=>c.charCodeAt(0))
@@ -933,6 +934,7 @@ function processNewLiveLines(text){
     window.EntropiaWaypoints?.parseLine?.(line,logDate||new Date());
     window.EntropiaTeamTracker?.processLine?.(line,logDate);
 
+    window.EntropiaAnnouncer?.processLine?.(line);
     const isGlobalLine=lower.includes('[globals]')||lower.includes('global')||lower.includes('hall of fame');
     if(!isGlobalLine)continue;
 
@@ -988,9 +990,6 @@ function processNewLiveLines(text){
       }
     }
 
-    if(voiceAnnouncerEnabled){
-      speakText(`${player} scored a ${isHof?'Hall of Fame':'Global'} of ${pedVal} on ${targetMob}.`);
-    }
 
     liveSessionGlobals++;
     liveTargetFeedPed+=pedNum||0;

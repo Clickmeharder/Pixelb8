@@ -885,7 +885,19 @@ window.EntropiaLoadouts=(function(){
     return normalized;
   }
 
-  function importLoadouts(){
+  function exportPayload(){return {schema:SCHEMA,version:VERSION,exportedAt:new Date().toISOString(),loadouts:loadLibrary()};}
+  function importPayload(payload,{skipIdentical=false}={}){
+    const imported=parseImportedPayload(payload);if(!imported.length)throw Error('No usable loadouts were found.');
+    const list=loadLibrary();let count=0,skipped=0;
+    const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).filter(k=>!['createdAt','updatedAt'].includes(k)).sort().map(k=>[k,canonical(value[k])])):value;
+    const fingerprint=data=>JSON.stringify(canonical(normalizeCurrentLoadout(data)));
+    for(const item of imported){if(skipIdentical&&list.some(row=>row.name===item.name&&fingerprint(row.data)===fingerprint(item.data))){skipped++;continue;}
+      list.push({id:`loadout_${Date.now()}_${Math.random().toString(36).slice(2,8)}`,name:item.name,data:item.data,createdAt:Date.now(),updatedAt:Date.now()});count++;
+    }
+    if(count)saveLibrary(list);renderLibrary();syncEquippedLabels();window.refreshSidebarEquippedLoadout?.();return {imported:count,skipped};
+  }
+  function importLoadouts(){if(window.EntropiaLoadoutTransfer?.desktop)return window.EntropiaLoadoutTransfer.openImport(importLoadoutsFile,importPayload);return importLoadoutsFile();}
+  function importLoadoutsFile(){
     const input=document.createElement('input');
     input.type='file';input.accept='.json,application/json';
     input.onchange=async()=>{
@@ -893,18 +905,8 @@ window.EntropiaLoadouts=(function(){
       if(!file)return;
       try{
         const payload=JSON.parse(await file.text());
-        const imported=parseImportedPayload(payload);
-        if(!imported.length){
-          window.showAppToast?.("No usable loadouts were found in that JSON file.",'warning');
-          return;
-        }
-        const list=loadLibrary();
-        imported.forEach(item=>{
-          const id=`loadout_${Date.now()}_${Math.random().toString(36).slice(2,8)}`;
-          list.push({id,name:item.name,data:item.data,createdAt:Date.now(),updatedAt:Date.now()});
-        });
-        saveLibrary(list);renderLibrary();syncEquippedLabels();window.refreshSidebarEquippedLoadout?.();
-        alert(`Imported ${imported.length} loadout${imported.length===1?'':'s'}.`);
+        const result=importPayload(payload);
+        alert(`Imported ${result.imported} loadout${result.imported===1?'':'s'}.`);
       }catch(err){
         console.error(err);
         window.showAppToast?.("Could not import that loadout file.",'warning');
@@ -1001,6 +1003,7 @@ window.EntropiaLoadouts=(function(){
     duplicate,
     delete:remove,
     importLoadouts,
+    exportPayload,importPayload,
     exportLoadouts,
     refresh,
     syncEquippedLabels,

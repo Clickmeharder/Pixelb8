@@ -24,7 +24,10 @@ window.EntropiaWaypoints=(function(){
         if(raw)localStorage.setItem(STORAGE_KEY,raw);
       }
       const v=JSON.parse(raw||'[]');
-      return Array.isArray(v)?v:[];
+      if(!Array.isArray(v))return [];
+      let changed=false;for(const row of v){const category=categoryFor(row.label);if(row.category!==category){row.category=category;changed=true;}}
+      if(changed)save(v);
+      return v;
     }catch{return [];}
   }
 
@@ -87,7 +90,8 @@ window.EntropiaWaypoints=(function(){
   function categoryFor(label){
     const x=clean(label).toLowerCase();
     if(x.includes('death location'))return 'death';
-    if(/\b(lysterium|belkar|blau|caldorite|cobalt|cumbriz|dianum|durulium|erdo|frakite|ganganite|garcen|ignisium|kanerium|langotz|lanorium|maganite|magerian|narc|niksarium|petonium|pyrite|quantium|redulite|terrudite|tridenite|veganite|zanderium|stone|ore|enmatter)\b/i.test(x))return 'mining';
+    if(['ore','enmatter','treasure'].includes(window.EntropiaMiningTracker?.classifyWaypointResource?.(label)))return 'mining';
+    if(/\b(?:ore|enmatter|mining claim|resource claim)\b/i.test(x))return 'mining';
     return 'general';
   }
 

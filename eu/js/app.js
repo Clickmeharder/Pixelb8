@@ -1802,6 +1802,7 @@ function toggleVoiceAnnouncer(){
   voiceAnnouncerEnabled=document.getElementById('voiceToggle').checked;
   localStorage.setItem('entropia_voice_enabled',voiceAnnouncerEnabled);
   if(voiceAnnouncerEnabled&&'speechSynthesis'in window)speakText("Voice announcer enabled.");
+  else if(!voiceAnnouncerEnabled&&'speechSynthesis'in window)speechSynthesis.cancel();
 }
 
 function speakText(text){

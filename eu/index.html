@@ -1903,16 +1903,19 @@
 </div>
 
 <!-- Scripts -->
+<script src="js/tracking-rules.js?v=tracker-refinements-1"></script>
 <script src="js/analyze.js"></script>
-<script src="js/polling.js?v=companion-handoff-2"></script>
+<script src="js/polling.js?v=tracker-refinements-1"></script>
 <script src="js/nexus-api.js"></script>
-<script src="js/loadouts.js"></script>
+<script src="js/loadout-transfer.js?v=tracker-refinements-1"></script>
+<script src="js/loadouts.js?v=tracker-refinements-1"></script>
 <script src="js/faps.js"></script>
 <script src="js/session-tracker.js"></script>
 <script src="js/fishing-gear.js"></script>
 <script src="js/fishing-tracker.js"></script>
 <script src="js/mining-gear.js"></script>
-<script src="js/mining-tracker.js"></script>
+<script src="data/mining-resources.js?v=tracker-refinements-1"></script>
+<script src="js/mining-tracker.js?v=tracker-refinements-1"></script>
 <script src="js/hunt-tracker.js"></script>
 <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 <script src="js/team-tracker.js"></script>
@@ -1922,7 +1925,7 @@
 <script src="js/maps-api.js">
 </script><script src="js/maps-areas.js"></script>
 <script src="js/maps.js"></script>
-<script src="js/waypoints.js"></script>
+<script src="js/waypoints.js?v=tracker-refinements-1"></script>
 
 
 <script src="../sharedassets/js/pixelb8-audio.js"></script>
@@ -1931,7 +1934,8 @@
 <script src="data/dailymissions.js"></script>
 <script src="js/missions.js"></script>
 
-<script src="js/app.js"></script>
+<script src="js/app.js?v=tracker-refinements-1"></script>
+<script src="js/announcer.js?v=tracker-refinements-1"></script>
 
 <!-- MODALS AND SHIT -->
 
@@ -1983,6 +1987,7 @@
 <input id="voiceToggle" onchange="toggleVoiceAnnouncer()" type="checkbox"/>
 <span>🔊 Voice Announcer</span>
 </label>
+<div id="globalAnnouncerSettings"></div>
 <section class="eu-session-settings">
 <div class="eu-settings-section-head">
 <div><strong>Session Tracking</strong><span class="muted">Parent activity tracking across hunts, fishing and other supported activity.</span></div>

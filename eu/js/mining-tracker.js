@@ -51,9 +51,10 @@ window.EntropiaMiningTracker=(function(){
       ['force nexus','enmatter'],
       ['crude oil','enmatter']
     ]);
+    for(const row of window.EntropiaMiningResources?.resources||[]){const type=classifyTypeText(row.type);if(type!=='unknown')map.set(String(row.name).toLowerCase(),type);}
     try{
       const rows=JSON.parse(localStorage.getItem(RESOURCE_CACHE_KEY)||'[]');
-      if(Array.isArray(rows))for(const row of rows)if(row?.name&&row?.type)map.set(String(row.name).toLowerCase(),String(row.type).toLowerCase());
+      if(Array.isArray(rows))for(const row of rows)if(row?.name&&row?.type){const type=classifyTypeText(row.type);if(type!=='unknown')map.set(String(row.name).toLowerCase(),type);}
     }catch{}
     return map;
   }
@@ -81,11 +82,18 @@ window.EntropiaMiningTracker=(function(){
         localStorage.setItem(RESOURCE_CACHE_KEY,JSON.stringify(rows));
         localStorage.setItem(RESOURCE_CACHE_UPDATED_KEY,String(Date.now()));
         resourceTypes=loadResourceTypes();
+        window.EntropiaWaypoints?.render?.();
       }
     }catch(err){
       console.warn('Mining resource catalog refresh unavailable; using cached resource types.',err);
     }
     render();
+  }
+  function classifyWaypointResource(label){
+    const token=value=>' '+String(value||'').toLowerCase().replace(/['’]/g,'').replace(/acid rood/g,'acid root').replace(/[^a-z0-9]+/g,' ').trim()+' ';
+    const text=token(label);
+    for(const [name,type] of resourceTypes)if(['ore','enmatter','treasure'].includes(type)&&text.includes(token(name)))return type;
+    return 'unknown';
   }
   function classifyResource(name){
     const lower=String(name||'').trim().toLowerCase();
@@ -278,5 +286,5 @@ window.EntropiaMiningTracker=(function(){
   function bind(){syncEnabledUi();render();refreshResourceCatalog(false)}
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',bind);else bind();
 
-  return {processLine,render,reset,setEnabled,isEnabled,toggleManualDrops,addManualDrops,setManualDropTotal,clearManualDrops,refreshResourceCatalog,classifyResource,isMiningReceivedItem,getMinimumCost:minimumCost,getSearchMinimumCost:searchMinimumCost,getObservedExtractorUses:observedExtractorUses,getObservedExtractorCost:observedExtractorCost,getManualDropCount:manualDropCount,getState:()=>JSON.parse(JSON.stringify(state))};
+  return {processLine,render,reset,setEnabled,isEnabled,toggleManualDrops,addManualDrops,setManualDropTotal,clearManualDrops,refreshResourceCatalog,classifyResource,classifyWaypointResource,isMiningReceivedItem,getMinimumCost:minimumCost,getSearchMinimumCost:searchMinimumCost,getObservedExtractorUses:observedExtractorUses,getObservedExtractorCost:observedExtractorCost,getManualDropCount:manualDropCount,getState:()=>JSON.parse(JSON.stringify(state))};
 })();
